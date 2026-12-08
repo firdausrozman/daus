@@ -289,6 +289,17 @@ export function upsertCsv(existing: string, s: Snapshot): string {
   return [CSV_HEADER, ...rows, csvRow(s)].join('\n') + '\n'
 }
 
+// A session keeps its key when its folder (and so its project) changes, e.g. after a restart: its row then sits in
+// another project's file. Returns both files with that row moved into `own`, or undefined if `other` has no such row.
+export function adoptRow(own: string, other: string, key: string): { own: string; other: string } | undefined {
+  const mine = (line: string) => line.startsWith(`${key},`)
+  const lines = other.split('\n')
+  const row = lines.find(mine)
+  if (key === '' || row === undefined) return undefined
+  const kept = own.split('\n').filter(line => line !== '' && !line.startsWith('key,') && !mine(line))
+  return { own: [CSV_HEADER, ...kept, row].join('\n') + '\n', other: lines.filter(line => !mine(line)).join('\n') }
+}
+
 // shortcut: no share below 3 functions, where one new helper would read as "0% reuse"; tune the 3 if it shows too late.
 export const percent = (reused: number, created: number) =>
   reused + created < 3 ? undefined : Math.round((reused / (reused + created)) * 100)
