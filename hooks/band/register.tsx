@@ -9,6 +9,7 @@ import {
   NO_TOKENS,
   addTokens,
   addedLines,
+  adoptRow,
   callsIn,
   defsIn,
   elapsed,
@@ -197,6 +198,24 @@ async function openBoard($: EngineInterface) {
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
 }
 
+// This project's ledger, with the session's row brought over from another project's file if it was left there.
+async function ownLedger($: EngineInterface, project: string, key: string): Promise<string> {
+  const dir = await ledgerDir($)
+  const own = ledgerFile(dir, project)
+  let csv = await $.fs.read(own).catch(() => '')
+  for (const f of await $.fs.list(dir).catch(() => [])) {
+    const path = `${dir}/${f.name}`
+    if (f.kind !== 'file' || !f.name.endsWith('.csv') || path === own) continue
+    const moved = adoptRow(csv, await $.fs.read(path).catch(() => ''), key)
+    if (!moved) continue
+    // Own file first: a failure between the two writes leaves the row twice, never nowhere.
+    await $.fs.write(own, moved.own)
+    await $.fs.write(path, moved.other)
+    csv = moved.own
+  }
+  return csv
+}
+
 // Sets the band up for a session (level, project, task row, cost baseline); returns the definitions that exist now.
 async function start($: EngineInterface): Promise<Map<string, string>> {
   const grep = await $.process.run(['git', 'grep', '-I', '--untracked', '-nE', GREP_DEFS]).catch(() => undefined)
@@ -207,8 +226,8 @@ async function start($: EngineInterface): Promise<Map<string, string>> {
   const session = await $.session.id()
   // The cost so far is the baseline for the last turn's own cost.
   const usage = await $.session.usage().catch(() => undefined)
-  const csv = usage ? await $.fs.read(ledgerFile(await ledgerDir($), project)).catch(() => '') : ''
   const key = usage ? taskKey(session, usage.startedAt) : ''
+  const csv = usage ? await ownLedger($, project, key) : ''
   await update($, band, b => resume({ ...EMPTY, ...b, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
 }

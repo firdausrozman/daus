@@ -5,6 +5,7 @@ import type { Band } from '../hooks/band/types'
 import {
   NO_TOKENS,
   addTokens,
+  adoptRow,
   addedLines,
   callsIn,
   defsIn,
@@ -124,6 +125,20 @@ describe('metrics', () => {
     expect(resume(ahead, csv, '4c69e3db-7')).toEqual(ahead)
     expect(resume(fresh, csv, 'missing-1')).toEqual(fresh)
     expect(resume(fresh, '', '4c69e3db-7')).toEqual(fresh)
+  })
+
+  test("a row left in another project's ledger moves into this one, once, and the other rows stay", () => {
+    const row = '4c69e3db-7,2026-10-15 01:10,shop,Fix the cart,46.09,32,55.5,107900000,250000,,0,0,0,stale,full'
+    const other = `${CSV_HEADER}\nother-1,2026-10-14 09:00,old,Other,1.00,2,3.0,500,50,,0,0,0,not run,full\n${row}\n`
+    const own = `${CSV_HEADER}\nmine-1,2026-10-13 09:00,shop,Mine,1.00,2,3.0,500,50,,0,0,0,not run,full\n`
+    const moved = adoptRow(own, other, '4c69e3db-7')
+    expect(moved?.own).toBe(`${own}${row}\n`)
+    expect(moved?.other).toBe(other.replace(`${row}\n`, ''))
+    expect(resume({ ...BASE, name: '', busyMs: 0, tokens: NO_TOKENS }, moved?.own ?? '', '4c69e3db-7').busyMs).toBe(55.5 * 60000)
+    // Nothing to move: no such row, no key, or a key that is only the start of another.
+    expect(adoptRow(own, moved?.other ?? '', '4c69e3db-7')).toBeUndefined()
+    expect(adoptRow(own, other, '')).toBeUndefined()
+    expect(adoptRow(own, other, '4c69e3db')).toBeUndefined()
   })
 
   test('the row names the model that wrote most replies, and an older ledger keeps its rows', () => {
@@ -392,6 +407,29 @@ test('the ledger is written on Windows, where there is no mkdir', async ($, on) 
   expect(written.length).toBe(2)
   expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/shop.csv')).toBe(true)
   expect(written[1]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
+})
+
+test("a session that restarts in another folder brings its row over from the old project's ledger", async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const dir = '/home/u/.config/ponytail/band'
+  const row = 's1-0,1970-01-01 00:00,old,Fix the cart,0.50,3,12.0,9000,100,,0,0,0,not run,full'
+  const files: Record<string, string> = { [`${dir}/old.csv`]: `${CSV_HEADER}\n${row}\n` }
+  on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/home/u/.config' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: 's1' }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }) as never)
+  on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'missing' }) as never)
+  on('fs.list', () => ({ value: Object.keys(files).map(p => ({ name: p.slice(dir.length + 1), kind: 'file' })) }) as never)
+  on('fs.write', ($, e) => {
+    files[e.path] = e.text
+    return { value: undefined }
+  })
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
+  expect(files[`${dir}/shop.csv`]).toBe(`${CSV_HEADER}\n${row}\n`)
+  expect(files[`${dir}/old.csv`]).toBe(`${CSV_HEADER}\n`)
 })
 
 test('the transcript is found with no classic hook, in its named folder or any other', async ($, on) => {
